@@ -14,12 +14,13 @@
 
 local DEBUG = false
 local SERVER_URL = "http://127.0.0.1:5001"
-local LUA_PROTOCOL = 2
+local LUA_PROTOCOL = 3
 local TRACKED_COLORS = {}
 local helper_instance
 local sync_run
 local snapshot_ready = false
 local snapshot_pending = false
+local table_interaction_enabled = false
 local heartbeat_pending = false
 local protocol_warning
 local pending_hand_scans = {}
@@ -384,6 +385,171 @@ function onExternalMessage(data)
     end
 end
 
+local TABLE_MOVABLE_KINDS_TTSmobile = {
+    Block = true,
+    Custom_Token = true,
+    Custom_Tile = true,
+}
+
+local TABLE_TRANSFORM_OFFSETS_TTSmobile = {
+    left = {x = -1, z = 0},
+    right = {x = 1, z = 0},
+    up = {x = 0, z = -1},
+    down = {x = 0, z = 1},
+}
+
+local function finiteNumber_TTSmobile(value)
+    return type(value) == "number" and value == value
+        and value ~= math.huge and value ~= -math.huge
+end
+
+local function angleDistance_TTSmobile(a, b)
+    return math.abs((a - b + 180) % 360 - 180)
+end
+
+local function isPrivateOrHeldObject_TTSmobile(guid)
+    for _, color in ipairs(TRACKED_COLORS) do
+        for _, handObject in ipairs(getHandObjectsForColor_TTSmobile(color)) do
+            if safeObjectCall_TTSmobile(handObject, "getGUID", nil) == guid then
+                return true
+            end
+        end
+        local player = safeGetPlayer_TTSmobile(color)
+        local heldObjects = safeCall_TTSmobile("Player.getHoldingObjects " .. tostring(color), {}, function()
+            return player and player.getHoldingObjects() or {}
+        end)
+        for _, heldObject in ipairs(heldObjects) do
+            if safeObjectCall_TTSmobile(heldObject, "getGUID", nil) == guid then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function reportTableTransform_TTSmobile(data, result, message)
+    postPayload("/table_transform_result", {
+        helper = helper_instance,
+        run = data.run,
+        action_id = data.action_id,
+        guid = data.guid,
+        result = result,
+        message = message,
+    }, function(ok)
+        if not ok then
+            dlog("Could not report Table Mode transform " .. tostring(data.action_id))
+        end
+    end)
+end
+
+local function handleTableTransform_TTSmobile(data)
+    if not table_interaction_enabled then
+        reportTableTransform_TTSmobile(data, "rejected", "The host has disabled Table Mode transforms.")
+        return
+    end
+    if type(data.action_id) ~= "string" or not string.match(data.action_id, "^[0-9a-f]+$")
+        or #data.action_id ~= 32 or type(data.guid) ~= "string"
+        or not string.match(data.guid, "^[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]$")
+    then
+        return
+    end
+    local expected = data.expected
+    if type(expected) ~= "table" or not finiteNumber_TTSmobile(expected.x)
+        or not finiteNumber_TTSmobile(expected.z) or not finiteNumber_TTSmobile(expected.yaw)
+    then
+        reportTableTransform_TTSmobile(data, "rejected", "The selected object snapshot was invalid.")
+        return
+    end
+
+    local obj = safeCall_TTSmobile("getObjectFromGUID", nil, function()
+        return getObjectFromGUID(data.guid)
+    end)
+    if not obj then
+        reportTableTransform_TTSmobile(data, "rejected", "The selected object no longer exists.")
+        return
+    end
+
+    local kind = safeCall_TTSmobile("object.type", nil, function() return obj.type end)
+    if not TABLE_MOVABLE_KINDS_TTSmobile[kind] then
+        reportTableTransform_TTSmobile(data, "rejected", "This object type is not supported by the first transform prototype.")
+        return
+    end
+    local locked = safeObjectCall_TTSmobile(obj, "getLock", nil)
+    if locked == nil then
+        locked = safeCall_TTSmobile("object.locked", false, function() return obj.locked == true end)
+    end
+    if locked then
+        reportTableTransform_TTSmobile(data, "rejected", "Locked objects cannot be transformed.")
+        return
+    end
+    local quantity = safeObjectCall_TTSmobile(obj, "getQuantity", -1)
+    if type(quantity) == "number" and quantity >= 0 then
+        reportTableTransform_TTSmobile(data, "rejected", "Stacks and containers cannot be transformed by this prototype.")
+        return
+    end
+    if isPrivateOrHeldObject_TTSmobile(data.guid) then
+        reportTableTransform_TTSmobile(data, "rejected", "Objects in player hands or currently held cannot be transformed.")
+        return
+    end
+    if safeObjectCall_TTSmobile(obj, "isSmoothMoving", false) then
+        reportTableTransform_TTSmobile(data, "rejected", "Wait for the object to finish moving before another transform.")
+        return
+    end
+
+    local position = safeObjectCall_TTSmobile(obj, "getPosition", nil)
+    local rotation = safeObjectCall_TTSmobile(obj, "getRotation", nil)
+    if not position or not rotation
+        or not finiteNumber_TTSmobile(position.x) or not finiteNumber_TTSmobile(position.z)
+        or not finiteNumber_TTSmobile(rotation.y)
+    then
+        reportTableTransform_TTSmobile(data, "rejected", "TTS could not read the current object transform.")
+        return
+    end
+    if math.abs(position.x - expected.x) > 0.25
+        or math.abs(position.z - expected.z) > 0.25
+        or angleDistance_TTSmobile(rotation.y, expected.yaw) > 2
+    then
+        reportTableTransform_TTSmobile(data, "rejected", "The object moved since the map snapshot. Refresh and try again.")
+        scheduleObjectScan_TTSmobile("stale Table Mode transform", 0.1, true)
+        return
+    end
+
+    local offset = TABLE_TRANSFORM_OFFSETS_TTSmobile[data.direction]
+    local ok, err
+    if offset then
+        local target = {
+            x = position.x + offset.x,
+            y = position.y,
+            z = position.z + offset.z,
+        }
+        ok, err = pcall(function()
+            obj.setPositionSmooth(target, true, true)
+        end)
+    elseif data.direction == "rotate_left" or data.direction == "rotate_right" then
+        local delta = data.direction == "rotate_left" and -90 or 90
+        local target = {
+            x = rotation.x,
+            y = (rotation.y + delta) % 360,
+            z = rotation.z,
+        }
+        ok, err = pcall(function()
+            obj.setRotationSmooth(target, true, true)
+        end)
+    else
+        reportTableTransform_TTSmobile(data, "rejected", "Unknown transform direction.")
+        return
+    end
+
+    if not ok then
+        reportTableTransform_TTSmobile(data, "rejected", "TTS could not apply the object transform: " .. tostring(err))
+        return
+    end
+    reportTableTransform_TTSmobile(data, "ok", "TTS accepted the one-step transform; waiting for the scene map to refresh.")
+    Wait.time(function()
+        scheduleObjectScan_TTSmobile("after Table Mode transform", 0.1, true)
+    end, 1.25)
+end
+
 function handleExternalMessage_TTSmobile(data)
     if not snapshot_ready or type(data) ~= "table" or data.helper ~= helper_instance or data.run ~= sync_run then
         return
@@ -400,6 +566,10 @@ function handleExternalMessage_TTSmobile(data)
         scheduleTableScan_TTSmobile("request_hand_sync", 0.1, data.force == true)
     elseif data.action == "table_objects_request" then
         scheduleObjectScan_TTSmobile("remote refresh", 0.1, true)
+    elseif data.action == "table_interaction_gate" then
+        table_interaction_enabled = data.enabled == true
+    elseif data.action == "table_transform" then
+        handleTableTransform_TTSmobile(data)
     elseif data.action == "table_camera" then
         local presets = {
             north = {pitch = 55, yaw = 0, distance = 38},
@@ -1600,6 +1770,7 @@ function collectTableObjects_TTSmobile()
                     width = width,
                     depth = depth,
                     locked = locked == true,
+                    moving = safeObjectCall_TTSmobile(obj, "isSmoothMoving", false) == true,
                 })
             end
         end
