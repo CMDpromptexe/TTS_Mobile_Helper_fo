@@ -67,7 +67,7 @@ Run the same helper against an unmodified vanilla table and unmodified Workshop 
 4. Game with bags/decks, custom models, and a large object count.
 5. Game with custom hand zones, fog-of-war, hidden zones, and scripted object movement. Treat this as a negative privacy test until visibility filtering exists.
 
-For each, verify initial snapshot, object spawn/drop/rotate/destroy refresh, no private hand leakage, map accuracy, camera targeting for seated and spectator colors, and that existing Workshop scripts and mobile hand actions still work.
+For each, verify initial snapshot, object spawn/drop/rotate/destroy refresh, no private hand leakage, map accuracy, camera targeting for seated and spectator colors, and that existing Workshop scripts and mobile hand actions still work. Add a scripted case that relies on `onObjectPickUp`/`onObjectDrop` and confirm that the transform controls do not silently substitute for native player interaction.
 
 ## Guarded transform proof of concept
 
@@ -75,7 +75,7 @@ The current branch adds discrete one-unit X/Z moves and 90-degree yaw rotations 
 
 The Python companion requires the authorized Table Mode host session, an enabled scene map, an unlocked/stationary object in the current snapshot, and a matching expected transform. It creates a one-use action ID and forwards the fixed command through the External Editor API. Lua independently checks its interaction gate, object GUID, type allowlist, lock state, quantity (to reject stacks/containers), private hands/held objects, smooth-moving state, and current position/yaw before calling `setPositionSmooth` or `setRotationSmooth`. Lua posts an explicit acknowledgement to `/table_transform_result`; the companion correlates it with the pending browser request. The object scan is refreshed after the smooth transform.
 
-This is still **programmatic transform control**, not native pickup/drag. It deliberately excludes Cards, Decks, Bags, Boards, zones, arbitrary custom models, locked objects, stacks, and objects in player hands or currently held. The allowlist and one-unit steps are intended to make the first live test reversible and easy to inspect. The companion/Lua protocol is now version 3; use the matching files from this branch.
+This is still **programmatic transform control**, not native pickup/drag. TTS documents `onObjectPickUp` and `onObjectDrop` as callbacks for player input; a call to `setPositionSmooth` or `setRotationSmooth` is not a simulated player pickup/drop and should not be assumed to invoke those callbacks or the same Workshop snap/drop logic. Games that rely on those events need a native input bridge or a game-specific adapter, neither of which is implemented here. It deliberately excludes Cards, Decks, Bags, Boards, zones, arbitrary custom models, locked objects, stacks, and objects in player hands or currently held. The allowlist and one-unit steps are intended to make the first live test reversible and easy to inspect. The companion/Lua protocol is now version 3; use the matching files from this branch.
 
 ## Current limitations and next milestones
 
