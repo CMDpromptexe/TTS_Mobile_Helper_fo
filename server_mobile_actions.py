@@ -1380,9 +1380,10 @@ def table_transform_result():
     with STATE_LOCK:
         if data.get("run") != sync_run or data.get("helper") != helper_instance:
             return {"status": "error", "message": "resync required"}, 409
-        pending = table_pending_actions.pop(action_id, None)
+        pending = table_pending_actions.get(action_id)
         if not pending or pending["guid"] != guid:
             return {"status": "error", "message": "unknown or stale transform action"}, 409
+        table_pending_actions.pop(action_id, None)
         if time.monotonic() >= pending["deadline"]:
             result = "rejected"
             message = "TTS transform acknowledgement arrived too late."
