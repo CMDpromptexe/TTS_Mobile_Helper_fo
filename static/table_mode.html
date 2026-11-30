@@ -41,6 +41,21 @@
           </div>
           <p class="map-warning">Host-level view only: Fog of War, hidden zones, and custom per-player object hiding are not filtered. This confirmation is a reminder, not a visibility filter.</p>
           <div id="object-detail" class="object-detail">Tap an object marker to inspect its public name and position.</div>
+          <div class="transform-panel">
+            <div class="transform-heading">
+              <b>Move selected piece</b>
+              <span>One TTS unit per tap · simple pieces only</span>
+            </div>
+            <div class="transform-grid">
+              <button type="button" data-transform="up" disabled>↑ <span>Up · −Z</span></button>
+              <button type="button" data-transform="left" disabled>← <span>Left · −X</span></button>
+              <button type="button" data-transform="down" disabled>↓ <span>Down · +Z</span></button>
+              <button type="button" data-transform="right" disabled>→ <span>Right · +X</span></button>
+              <button type="button" data-transform="rotate_left" disabled>↶ <span>Rotate −90°</span></button>
+              <button type="button" data-transform="rotate_right" disabled>↷ <span>Rotate +90°</span></button>
+            </div>
+            <p class="transform-note">This uses TTS smooth-transform commands, not native pickup or physics dragging. Cards, decks, bags, boards, locked pieces, and moving pieces are not supported.</p>
+          </div>
         </div>
       </div>
     </section>
