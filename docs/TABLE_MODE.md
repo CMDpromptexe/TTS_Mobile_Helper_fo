@@ -67,10 +67,18 @@ Run the same helper against an unmodified vanilla table and unmodified Workshop 
 
 For each, verify initial snapshot, object spawn/drop/rotate/destroy refresh, no private hand leakage, map accuracy, camera targeting for seated and spectator colors, and that existing Workshop scripts and mobile hand actions still work.
 
+## Guarded transform proof of concept
+
+The current branch adds discrete one-unit X/Z moves and 90-degree yaw rotations for a deliberately narrow allowlist: built-in Blocks, Custom Tokens, and Custom Tiles. The browser does not submit arbitrary coordinates or Lua code; it submits a GUID, a fixed direction, and the transform values from the last scene snapshot.
+
+The Python companion requires the authorized Table Mode host session, an enabled scene map, an unlocked/stationary object in the current snapshot, and a matching expected transform. It creates a one-use action ID and forwards the fixed command through the External Editor API. Lua independently checks its interaction gate, object GUID, type allowlist, lock state, quantity (to reject stacks/containers), private hands/held objects, smooth-moving state, and current position/yaw before calling `setPositionSmooth` or `setRotationSmooth`. Lua posts an explicit acknowledgement to `/table_transform_result`; the companion correlates it with the pending browser request. The object scan is refreshed after the smooth transform.
+
+This is still **programmatic transform control**, not native pickup/drag. It deliberately excludes Cards, Decks, Bags, Boards, zones, arbitrary custom models, locked objects, stacks, and objects in player hands or currently held. The allowlist and one-unit steps are intended to make the first live test reversible and easy to inspect. The companion/Lua protocol is now version 3; use the matching files from this branch.
+
 ## Current limitations and next milestones
 
-1. **Current:** read-only host-level object map and camera presets. It omits hand/held objects and masks face-down card names, but does not respect Fog of War, hidden zones, or custom invisibility rules. Do not use the map for hidden-information games yet. Object updates are event-driven, not frame-by-frame; physics-driven movement between tracked events can leave it temporarily stale.
-2. **Next:** add one-object move/rotate controls for explicitly enabled public-information tables. Require the authorized host session, a current snapshot, an unlocked non-card/non-container/non-zone object, stale-position checks in both Python and Lua, and an explicit Lua result acknowledgement.
+1. **Current:** host-level object map, camera presets, and guarded one-step transforms for simple blocks/tokens/tiles. It omits hand/held objects and masks face-down card names, but does not respect Fog of War, hidden zones, or custom invisibility rules. Do not use the map for hidden-information games yet. Object updates are event-driven, not frame-by-frame; physics-driven movement between tracked events can leave it temporarily stale.
+2. **Next:** live-test the guarded transforms in TTS, including collision behavior, moving-object rejection, and a scripted Workshop save with no helper modifications.
 3. Add table bounds and center detection to make camera framing adapt to different Workshop tables.
 4. Design a per-player visibility strategy before ever treating the map as safe for hidden-information games; the current host acknowledgement is not a visibility filter.
 5. Evaluate native multitouch and physics dragging separately; Lua transforms are not equivalent to native TTS grabbing.
