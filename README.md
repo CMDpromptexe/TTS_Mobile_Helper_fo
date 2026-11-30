@@ -31,7 +31,7 @@ python server_mobile_actions.py
 
 ## Experimental Table Mode
 
-Table Mode is a separate shared-screen interface at `/table`. It currently provides a native TopDown camera preset, four angled camera presets, and a read-only X/Z map of objects in the TTS scene. It requires the matching protocol-v2 Lua helper and Python companion from this checkout.
+Table Mode is a separate shared-screen interface at `/table`. It currently provides a native TopDown camera preset, four angled camera presets, and a read-only X/Z map of objects in the TTS scene. It requires the matching protocol-v3 Lua helper and Python companion from this checkout.
 
 At server startup, the companion prints a **Table Mode (Host Surface)** QR code containing a per-process access link. Scan it with the shared touchscreen. The link grants an HttpOnly browser cookie and redirects to `/table`; the access token changes whenever the companion restarts. Do not share the QR code outside the trusted play group. The existing Admin QR code is for the original mobile admin interface, not Table Mode.
 
