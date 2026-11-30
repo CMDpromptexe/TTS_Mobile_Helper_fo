@@ -3,6 +3,7 @@
   const feedback = document.getElementById('feedback');
   const colorSelect = document.getElementById('target-color');
   const buttons = [...document.querySelectorAll('[data-preset]')];
+  const transformButtons = [...document.querySelectorAll('[data-transform]')];
   const objectMap = document.getElementById('object-map');
   const objectCount = document.getElementById('object-count');
   const objectDetail = document.getElementById('object-detail');
@@ -36,6 +37,14 @@
 
   let currentObjects = [];
   let selectedGuid = null;
+  let transformPending = false;
+  const movableKinds = new Set(['Block', 'Custom_Token', 'Custom_Tile']);
+
+  function updateTransformControls(object = currentObjects.find(item => item.guid === selectedGuid)) {
+    const enabled = joined && mapEnabled && !!object && movableKinds.has(object.kind)
+      && !object.locked && !object.moving && !transformPending;
+    transformButtons.forEach(button => { button.disabled = !enabled; });
+  }
 
   function selectObject(object) {
     selectedGuid = object.guid;
@@ -48,6 +57,7 @@
     objectMap.querySelectorAll('.map-marker').forEach(marker => {
       marker.setAttribute('aria-pressed', String(marker.dataset.guid === selectedGuid));
     });
+    updateTransformControls(object);
   }
 
   function renderObjects(objects, enabled = mapEnabled) {
@@ -65,6 +75,9 @@
       gated.textContent = 'Confirm that this game has no hidden-information rules to reveal the scene map.';
       objectMap.append(gated);
       objectDetail.textContent = 'The map is hidden by default to reduce accidental disclosure.';
+      selectedGuid = null;
+      transformPending = false;
+      updateTransformControls(null);
       return;
     }
     sceneMapContent.hidden = false;
@@ -76,6 +89,8 @@
       empty.textContent = 'No scene objects were reported. Private hand and currently held objects are intentionally omitted.';
       objectMap.append(empty);
       objectDetail.textContent = 'No object selected.';
+      selectedGuid = null;
+      updateTransformControls(null);
       return;
     }
 
@@ -126,6 +141,7 @@
   socket.on('join_success', () => {
     joined = true;
     mapVisibilityConfirm.disabled = false;
+    updateTransformControls();
     refreshButton.disabled = !mapEnabled;
     setConnection('connected', 'Connected');
     setFeedback('Connected. The scene map remains disabled until you explicitly enable it.');
@@ -155,7 +171,30 @@
   });
 
   socket.on('table_objects_update', data => {
+    if (transformPending && data?.enabled === true) {
+      transformPending = false;
+    }
     renderObjects(data?.objects, data?.enabled === true);
+  });
+
+  socket.on('table_transform_result', result => {
+    if (!result?.ok) {
+      transformPending = false;
+      updateTransformControls();
+      setFeedback(result?.message || 'TTS rejected the transform.', 'error');
+      return;
+    }
+    setFeedback(result.message || 'TTS accepted the transform; refreshing the scene map.', 'success');
+    window.setTimeout(() => {
+      if (joined && mapEnabled) socket.emit('table_request_objects');
+    }, 1400);
+    window.setTimeout(() => {
+      if (transformPending) {
+        transformPending = false;
+        updateTransformControls();
+        setFeedback('The object transform was acknowledged, but the scene map did not refresh. Request a manual refresh.', 'error');
+      }
+    }, 6000);
   });
 
   socket.on('table_map_visibility_result', result => {
@@ -201,9 +240,37 @@
     }, 5000);
   });
 
+  transformButtons.forEach(button => {
+    button.addEventListener('click', () => {
+      const object = currentObjects.find(item => item.guid === selectedGuid);
+      if (!joined || !mapEnabled || !object || !movableKinds.has(object.kind)
+        || object.locked || object.moving || transformPending) {
+        setFeedback('Select an unlocked, stationary block, custom token, or custom tile first.', 'error');
+        updateTransformControls(object);
+        return;
+      }
+      transformPending = true;
+      updateTransformControls(object);
+      setFeedback('Checking the current TTS object state and applying one transform step…');
+      socket.emit('table_transform', {
+        guid: object.guid,
+        direction: button.dataset.transform,
+        expected: {x: object.x, z: object.z, yaw: object.yaw}
+      });
+      window.setTimeout(() => {
+        if (transformPending) {
+          transformPending = false;
+          updateTransformControls();
+          setFeedback('No TTS transform acknowledgement. Refresh the scene map and try again.', 'error');
+        }
+      }, 11000);
+    });
+  });
+
   socket.on('disconnect', () => {
     joined = false;
     mapEnabled = false;
+    transformPending = false;
     mapVisibilityConfirm.checked = false;
     mapVisibilityConfirm.disabled = true;
     renderObjects([], false);
