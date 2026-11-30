@@ -306,6 +306,7 @@ class MobileHelperTest(unittest.TestCase):
             "width": 1,
             "depth": 1,
             "locked": False,
+            "moving": False,
         }]
         response = self.post("/table_objects", sequence=1, objects=objects)
         self.assertEqual(response.status_code, 200, response.json)
@@ -424,16 +425,16 @@ class MobileHelperTest(unittest.TestCase):
             console.assert_called_once()
         self.assertEqual(self.server.lua_connection_status(), {"connected": False, "ready": False})
 
-    def test_heartbeat_reports_protocol_and_identifies_an_older_server(self):
+    def test_heartbeat_reports_protocol_and_identifies_an_older_helper(self):
         with patch("builtins.print") as console:
-            response = self.http.post("/health", json={"helper": self.helper, "protocol": 3})
+            response = self.http.post("/health", json={"helper": self.helper, "protocol": 2})
             self.assertEqual(response.status_code, 409)
-            self.assertEqual(response.json["protocol"], 2)
-            self.assertIn("Windows server is older", response.json["message"])
+            self.assertEqual(response.json["protocol"], 3)
+            self.assertIn("TTS helper object is outdated", response.json["message"])
             console.assert_called_once()
         self.assertFalse(self.server.lua_connection_status()["connected"])
-        self.assertEqual(self.handshake()["protocol"], 2)
-        response = self.http.post("/health", json={"helper": self.helper, "protocol": 2})
+        self.assertEqual(self.handshake()["protocol"], 3)
+        response = self.http.post("/health", json={"helper": self.helper, "protocol": 3})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json["run"], self.run)
 
