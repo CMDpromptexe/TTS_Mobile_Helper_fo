@@ -1248,7 +1248,7 @@ def on_table_transform(data):
     guid = data.get("guid")
     direction = data.get("direction")
     expected = data.get("expected")
-    if not is_valid_tts_guid(guid) or direction not in TABLE_TRANSFORM_ACTIONS:
+    if not is_valid_tts_guid(guid) or not isinstance(direction, str) or direction not in TABLE_TRANSFORM_ACTIONS:
         emit("table_transform_result", {
             "ok": False,
             "message": "Invalid object or transform direction.",
@@ -1362,6 +1362,7 @@ def on_table_transform(data):
 
 @app.post("/table_transform_result")
 def table_transform_result():
+    global last_lua_contact_at
     data, error = lua_input()
     if error:
         return error
