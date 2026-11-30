@@ -341,6 +341,12 @@ class MobileHelperTest(unittest.TestCase):
         ]
         self.assertTrue(disabled_results[-1]["ok"])
         self.assertEqual(disabled_updates[-1], {"objects": [], "enabled": False})
+        self.assertEqual(self.sent[-1], {
+            "action": "table_interaction_gate",
+            "helper": self.helper,
+            "run": self.run,
+            "enabled": False,
+        })
 
         invalid = [{**objects[0], "x": 100001}]
         response = self.post("/table_objects", sequence=2, objects=invalid)
