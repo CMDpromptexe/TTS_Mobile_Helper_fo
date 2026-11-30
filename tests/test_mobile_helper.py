@@ -61,11 +61,329 @@ class MobileHelperTest(unittest.TestCase):
             self.assertTrue(self.events(phone, "join_success"))
         return phone
 
+    def table_admin(self, color="White", identity="table-admin"):
+        grant = self.http.get(f"/table?key={self.server.TABLE_MODE_TOKEN}")
+        self.assertEqual(grant.status_code, 303)
+        self.assertEqual(grant.headers.get("Location"), "/table")
+        grant.close()
+        page = self.http.get("/table")
+        self.assertEqual(page.status_code, 200)
+        page.close()
+        admin = self.server.socketio.test_client(self.server.app, flask_test_client=self.http)
+        self.clients.append(admin)
+        admin.emit("join", {
+            "color": color,
+            "client_id": identity,
+            "is_admin": True,
+            "is_table_mode": True,
+        })
+        self.assertTrue(self.events(admin, "join_success"))
+        return admin
+
     def join(self, phone, color, identity):
         phone.emit("join", {"color": color, "client_id": identity})
 
     def events(self, phone, name):
         return [event["args"][0] for event in phone.get_received() if event["name"] == name]
+
+    def test_table_camera_requires_admin_and_dispatches_valid_preset(self):
+        self.handshake()
+        self.assertEqual(self.snapshot().status_code, 200)
+
+        admin = self.table_admin("Red", "table-mode-admin")
+
+        admin.emit("table_camera", {
+            "target_color": "White",
+            "preset": "overhead",
+        })
+        result = self.events(admin, "table_camera_result")
+        self.assertEqual(result[-1]["ok"], True)
+        self.assertEqual(self.sent[-1], {
+            "action": "table_camera",
+            "helper": self.helper,
+            "run": self.run,
+            "target_color": "White",
+            "preset": "overhead",
+        })
+
+    def test_table_camera_rejects_non_admin_and_unknown_presets(self):
+        self.handshake()
+        self.assertEqual(self.snapshot().status_code, 200)
+
+        player = self.phone("Red", "regular-player")
+        player.emit("table_camera", {
+            "target_color": "White",
+            "preset": "overhead",
+        })
+        result = self.events(player, "table_camera_result")
+        self.assertFalse(result[-1]["ok"])
+        self.assertEqual(self.sent, [])
+
+        admin = self.table_admin("Blue", "table-mode-admin")
+        admin.emit("table_camera", {
+            "target_color": "White",
+            "preset": "execute arbitrary lua",
+        })
+        result = self.events(admin, "table_camera_result")
+        self.assertFalse(result[-1]["ok"])
+        self.assertEqual(self.sent, [])
+
+    def test_table_mode_page_requires_host_token_and_sets_http_only_cookie(self):
+        self.assertEqual(self.http.get("/table").status_code, 403)
+        self.assertEqual(self.http.get("/table?key=wrong").status_code, 403)
+
+        grant = self.http.get(f"/table?key={self.server.TABLE_MODE_TOKEN}")
+        self.assertEqual(grant.status_code, 303)
+        cookie = self.http.get_cookie(self.server.TABLE_MODE_COOKIE)
+        self.assertIsNotNone(cookie)
+        self.assertTrue(cookie.http_only)
+        self.assertEqual(cookie.same_site, "Strict")
+
+        response = self.http.get("/table")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"Table Mode", response.data)
+        self.assertIn(b"table_mode.js", response.data)
+        response.close()
+
+    def test_client_declared_admin_flag_does_not_authorize_table_mode(self):
+        self.handshake()
+        self.assertEqual(self.snapshot().status_code, 200)
+        client = self.server.socketio.test_client(self.server.app)
+        self.clients.append(client)
+        client.emit("join", {
+            "color": "White",
+            "client_id": "spoofed-admin",
+            "is_admin": True,
+            "is_table_mode": True,
+        })
+        self.assertTrue(self.events(client, "join_error"))
+        self.assertFalse(self.events(client, "join_success"))
+        self.assertFalse(self.events(client, "table_objects_update"))
+
+        client.emit("table_camera", {"target_color": "White", "preset": "overhead"})
+        self.assertFalse(self.events(client, "table_camera_result")[-1]["ok"])
+        client.emit("table_map_visibility", {"enabled": True})
+        self.assertFalse(self.events(client, "table_map_visibility_result")[-1]["ok"])
+        self.assertEqual(self.sent, [])
+
+    def table_object(self, **overrides):
+        value = {
+            "guid": "abcdef",
+            "label": "Wooden token",
+            "kind": "Custom_Token",
+            "x": 2.5,
+            "z": -4.0,
+            "yaw": 90.0,
+            "width": 1.0,
+            "depth": 1.0,
+            "locked": False,
+            "moving": False,
+        }
+        value.update(overrides)
+        return value
+
+    def enable_table_map(self, admin):
+        admin.emit("table_map_visibility", {"enabled": True})
+        results = self.events(admin, "table_map_visibility_result")
+        self.assertTrue(results[-1]["ok"], results[-1])
+        # Enabling the map also arms the Lua-side interaction gate.
+        self.assertEqual(self.sent[-1]["action"], "table_interaction_gate")
+        self.assertTrue(self.sent[-1]["enabled"])
+        self.sent.clear()
+
+    def test_table_transform_dispatches_discrete_move_and_accepts_lua_ack(self):
+        self.handshake()
+        self.assertEqual(self.snapshot().status_code, 200)
+        admin = self.table_admin()
+        self.assertEqual(self.post("/table_objects", sequence=1, objects=[self.table_object()]).status_code, 200)
+        self.enable_table_map(admin)
+
+        admin.emit("table_transform", {
+            "guid": "abcdef",
+            "direction": "right",
+            "expected": {"x": 2.5, "z": -4.0, "yaw": 90.0},
+        })
+        self.assertEqual(len(self.sent), 1)
+        command = self.sent[0]
+        self.assertEqual(command["action"], "table_transform")
+        self.assertEqual(command["guid"], "abcdef")
+        self.assertEqual(command["direction"], "right")
+        self.assertEqual(command["expected"], {"x": 2.5, "z": -4.0, "yaw": 90.0})
+        self.assertEqual(len(command["action_id"]), 32)
+
+        response = self.http.post("/table_transform_result", json={
+            "helper": self.helper,
+            "run": self.run,
+            "action_id": command["action_id"],
+            "guid": "abcdef",
+            "result": "ok",
+            "message": "TTS accepted the one-step transform.",
+        })
+        self.assertEqual(response.status_code, 200, response.json)
+        results = self.events(admin, "table_transform_result")
+        self.assertTrue(results[-1]["ok"])
+        self.assertIn("accepted", results[-1]["message"])
+
+    def test_table_transform_rejects_unauthorized_disabled_stale_locked_and_unsupported(self):
+        self.handshake()
+        self.assertEqual(self.snapshot().status_code, 200)
+        admin = self.table_admin()
+        objects = [
+            self.table_object(),
+            self.table_object(guid="abcdee", locked=True),
+            self.table_object(guid="abcded", kind="Deck"),
+        ]
+        self.assertEqual(self.post("/table_objects", sequence=1, objects=objects).status_code, 200)
+
+        admin.emit("table_transform", {
+            "guid": "abcdef", "direction": "right",
+            "expected": {"x": 2.5, "z": -4.0, "yaw": 90.0},
+        })
+        self.assertFalse(self.events(admin, "table_transform_result")[-1]["ok"])
+        self.assertEqual(self.sent, [])
+
+        player = self.phone("Red", "private-player")
+        player.emit("table_transform", {
+            "guid": "abcdef", "direction": "right",
+            "expected": {"x": 2.5, "z": -4.0, "yaw": 90.0},
+        })
+        self.assertFalse(self.events(player, "table_transform_result")[-1]["ok"])
+
+        self.enable_table_map(admin)
+        cases = [
+            ("abcdee", "right", {"x": 2.5, "z": -4.0, "yaw": 90.0}),  # locked
+            ("abcded", "right", {"x": 2.5, "z": -4.0, "yaw": 90.0}),  # deck
+            ("abcdef", "right", {"x": 20.0, "z": -4.0, "yaw": 90.0}),  # stale
+            ("abcdef", "run arbitrary lua", {"x": 2.5, "z": -4.0, "yaw": 90.0}),
+        ]
+        for guid, direction, expected in cases:
+            admin.emit("table_transform", {"guid": guid, "direction": direction, "expected": expected})
+            self.assertFalse(self.events(admin, "table_transform_result")[-1]["ok"])
+        self.assertEqual(self.sent, [])
+
+    def test_table_transform_rejects_duplicate_pending_and_wrong_lua_ack(self):
+        self.handshake()
+        self.assertEqual(self.snapshot().status_code, 200)
+        admin = self.table_admin()
+        self.assertEqual(self.post("/table_objects", sequence=1, objects=[self.table_object()]).status_code, 200)
+        self.enable_table_map(admin)
+        payload = {
+            "guid": "abcdef",
+            "direction": "left",
+            "expected": {"x": 2.5, "z": -4.0, "yaw": 90.0},
+        }
+        admin.emit("table_transform", payload)
+        first = self.sent[-1]
+        admin.emit("table_transform", payload)
+        self.assertFalse(self.events(admin, "table_transform_result")[-1]["ok"])
+        self.assertEqual(len(self.sent), 1)
+
+        wrong = self.http.post("/table_transform_result", json={
+            "helper": self.helper,
+            "run": self.run,
+            "action_id": first["action_id"],
+            "guid": "abcdee",
+            "result": "ok",
+            "message": "wrong guid",
+        })
+        self.assertEqual(wrong.status_code, 409)
+        self.assertIn(first["action_id"], self.server.table_pending_actions)
+
+    def test_table_objects_are_validated_and_sent_only_to_admin_sessions(self):
+        self.handshake()
+        self.assertEqual(self.snapshot().status_code, 200)
+
+        admin = self.table_admin()
+
+        player = self.phone("Red", "private-player")
+        objects = [{
+            "guid": "abcdef",
+            "label": "Wooden token",
+            "kind": "Custom_Token",
+            "x": 2.5,
+            "z": -4,
+            "yaw": 90,
+            "width": 1,
+            "depth": 1,
+            "locked": False,
+            "moving": False,
+        }]
+        response = self.post("/table_objects", sequence=1, objects=objects)
+        self.assertEqual(response.status_code, 200, response.json)
+        updates = self.events(admin, "table_objects_update")
+        self.assertTrue(updates)
+        self.assertEqual(updates[-1], {"objects": [], "enabled": False})
+        self.assertFalse(self.events(player, "table_objects_update"))
+
+        admin.emit("table_map_visibility", {"enabled": True})
+        enabled_events = admin.get_received()
+        enabled_updates = [
+            event["args"][0] for event in enabled_events
+            if event["name"] == "table_objects_update"
+        ]
+        enabled_results = [
+            event["args"][0] for event in enabled_events
+            if event["name"] == "table_map_visibility_result"
+        ]
+        self.assertTrue(enabled_results[-1]["ok"])
+        self.assertEqual(enabled_updates[-1]["objects"][0]["guid"], "abcdef")
+        self.assertTrue(enabled_updates[-1]["enabled"])
+
+        admin.emit("table_map_visibility", {"enabled": False})
+        disabled_events = admin.get_received()
+        disabled_updates = [
+            event["args"][0] for event in disabled_events
+            if event["name"] == "table_objects_update"
+        ]
+        disabled_results = [
+            event["args"][0] for event in disabled_events
+            if event["name"] == "table_map_visibility_result"
+        ]
+        self.assertTrue(disabled_results[-1]["ok"])
+        self.assertEqual(disabled_updates[-1], {"objects": [], "enabled": False})
+        self.assertEqual(self.sent[-1], {
+            "action": "table_interaction_gate",
+            "helper": self.helper,
+            "run": self.run,
+            "enabled": False,
+        })
+
+        invalid = [{**objects[0], "x": 100001}]
+        response = self.post("/table_objects", sequence=2, objects=invalid)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.server.table_objects, objects)
+
+    def test_table_object_refresh_is_admin_only(self):
+        self.handshake()
+        self.assertEqual(self.snapshot().status_code, 200)
+        player = self.phone("Red", "regular-player")
+        player.emit("table_request_objects")
+        result = self.events(player, "table_objects_request_result")
+        self.assertFalse(result[-1]["ok"])
+        self.assertEqual(self.sent, [])
+
+        admin = self.table_admin()
+        admin.emit("table_request_objects")
+        result = self.events(admin, "table_objects_request_result")
+        self.assertFalse(result[-1]["ok"])
+        self.assertEqual(self.sent, [])
+
+        admin.emit("table_map_visibility", {"enabled": True})
+        self.assertTrue(self.events(admin, "table_map_visibility_result")[-1]["ok"])
+        admin.emit("table_request_objects")
+        result = self.events(admin, "table_objects_request_result")
+        self.assertTrue(result[-1]["ok"])
+        self.assertEqual(self.sent[-1], {
+            "action": "table_objects_request",
+            "helper": self.helper,
+            "run": self.run,
+        })
+
+    def test_table_object_moving_state_is_validated(self):
+        valid = self.server.read_table_objects([self.table_object(moving=True)])
+        self.assertTrue(valid[0]["moving"])
+        with self.assertRaises(ValueError):
+            self.server.read_table_objects([self.table_object(moving="yes")])
 
     def test_health_readiness_expiry_and_new_run(self):
         phone = self.phone("Red")
@@ -113,16 +431,16 @@ class MobileHelperTest(unittest.TestCase):
             console.assert_called_once()
         self.assertEqual(self.server.lua_connection_status(), {"connected": False, "ready": False})
 
-    def test_heartbeat_reports_protocol_and_identifies_an_older_server(self):
+    def test_heartbeat_reports_protocol_and_identifies_an_older_helper(self):
         with patch("builtins.print") as console:
             response = self.http.post("/health", json={"helper": self.helper, "protocol": 2})
             self.assertEqual(response.status_code, 409)
-            self.assertEqual(response.json["protocol"], 1)
-            self.assertIn("Windows server is older", response.json["message"])
+            self.assertEqual(response.json["protocol"], 3)
+            self.assertIn("TTS helper object is outdated", response.json["message"])
             console.assert_called_once()
         self.assertFalse(self.server.lua_connection_status()["connected"])
-        self.assertEqual(self.handshake()["protocol"], 1)
-        response = self.http.post("/health", json={"helper": self.helper, "protocol": 1})
+        self.assertEqual(self.handshake()["protocol"], 3)
+        response = self.http.post("/health", json={"helper": self.helper, "protocol": 3})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json["run"], self.run)
 
