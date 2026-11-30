@@ -6,21 +6,22 @@ Table Mode is an experimental touchscreen-first control surface served by the ex
 
 - Responsive shared-screen UI with large touch targets.
 - The overhead preset uses `Player[color].setCameraMode("TopDown")`; the four angled presets use `Player[color].lookAt(...)`.
-- Read-only top-down scene map built from a Lua snapshot of table objects; it is currently a host-level view, not a per-player visibility-filtered view.
-- Object snapshot includes GUID, display-safe label, type, X/Z position, yaw, bounds footprint, and lock state.
+- Top-down scene map built from a Lua snapshot of table objects; it is currently a host-level view, not a per-player visibility-filtered view.
+- Discrete one-unit X/Z moves and 90-degree yaw rotations for unlocked, stationary Blocks, Custom Tokens, and Custom Tiles. These are smooth-transform commands, not native physics dragging.
+- Object snapshot includes GUID, display-safe label, type, X/Z position, yaw, bounds footprint, lock state, and whether a smooth transform is already in progress.
 - Objects in player hands and actively held by a player are filtered out before the snapshot is sent; face-down cards receive a generic label. Fog of War, hidden zones, and arbitrary per-player invisible hiders are not filtered.
 - Object snapshots are sent after initial sync and after pick-up/drop, spawn/destroy, rotate, state, zone, and container events; actively held objects and private hand objects are omitted. The UI can request a manual refresh.
 - The existing phone-based player interface remains separate and continues to own private hand display and hand actions.
 
 ## Run
 
-1. Use the matching Python companion server and `helper_object_mobile_actions.lua` from this branch. The helper protocol is version 2. Protocol-aware older builds report a version mismatch; older protocol-less builds may continue syncing hand features but will not publish the scene-object stream.
+1. Use the matching Python companion server and `helper_object_mobile_actions.lua` from this branch. The helper protocol is version 3; older helper builds are rejected with a version mismatch rather than silently ignoring transform commands.
 2. Start TTS and additively load the Mobile Helper Lua object, or paste the matching script into a scripted helper object.
 3. Start the Python companion server on the TTS PC.
 4. Scan the **Table Mode (Host Surface)** QR code printed in the companion console. The token is generated for that server process, exchanged for an HttpOnly cookie, and changes on restart. Do not distribute it outside the trusted play group.
-5. Choose a player camera. The scene map remains disabled until the host explicitly enables it; use Refresh map only after enabling it.
+5. Choose a player camera. The scene map and transform controls remain disabled until the host explicitly enables the map; use Refresh map only after enabling it.
 
-The four angled camera presets currently center on world origin. The TopDown preset uses the native camera mode. The labels North/East/South/West are provisional world-axis labels and need visual confirmation in TTS. The scene map is a read-only X/Z projection; it is not a live 3D render and does not yet move TTS objects.
+The four angled camera presets currently center on world origin. The TopDown preset uses the native camera mode. The labels North/East/South/West are provisional world-axis labels and need visual confirmation in TTS. The scene map is a 2D X/Z projection, not a live 3D render; movement is limited to the guarded discrete controls described below.
 
 ## Architecture and compatibility
 
@@ -28,7 +29,7 @@ The four angled camera presets currently center on world origin. The TopDown pre
 - **Network boundary:** the companion's LAN connection serves browser interfaces to the host PC; it does not create LAN multiplayer for TTS itself. The TTS session remains one local hot-seat instance or uses TTS's normal Steam peer-to-peer multiplayer.
 - **Lua helper:** uses documented `getAllObjects()`, `Object.getGUID()`, `getPosition()`, `getRotation()`, `getBounds()`, and `Player.getHandObjects()` APIs to collect a sanitized scene snapshot. It uses TTS object events to refresh the snapshot.
 - **Python companion:** validates loopback-only Lua updates, bounds the snapshot size and field ranges, stores the host-level scene snapshot, and emits it only to a Table Mode session authorized by the startup token cookie. The scene inventory is withheld server-side until the host enables the map.
-- **Touchscreen UI:** renders a 2D read-only map and camera controls; it does not inject mouse events or simulate native TTS dragging.
+- **Touchscreen UI:** renders a 2D map, camera controls, and guarded discrete transforms; it does not inject mouse events or simulate native TTS dragging.
 - **Private player interfaces:** player hands remain on the existing per-color mobile UI. Hand-object GUIDs are removed from the shared scene snapshot, and face-down cards are labelled generically.
 - **Workshop compatibility:** the helper is additive; no existing Workshop object or script is modified. Compatibility still needs live testing because some games use custom hand logic, unusual objects, fog-of-war, or large scripted tables.
 
@@ -39,19 +40,20 @@ The four angled camera presets currently center on world origin. The TopDown pre
 - TTS's Lua implementation is based on Lua 5.2. CI runs `luac5.2 -p` against the helper for syntax validation; this does not execute TTS API calls or prove runtime compatibility.
 - `getAllObjects()` returns the game's objects except hand zones; `getObjects()` includes hand zones.
 - Object APIs expose world position, rotation, and bounds suitable for a 2D scene projection. Player APIs expose both hand objects and objects currently being held, allowing the helper to omit them from the shared map.
-- Current official v14.2 patch notes (October 2, 2026) document the Unity 6.3 engine update and hotseat overhaul, but do not describe a new general multitouch or raw touch-event API. The scripting API exposes pointer state and object transforms, not a general multi-contact input surface. This is an API-surface finding, not proof that every device's OS-level touch emulation fails.
+- The TTS custom UI attributes API supports `onClick`, `onMouseDown`, `onMouseUp`, `onBeginDrag`, `onDrag`, and `onEndDrag`; click-button values include `1` for single touch, `2` for double touch, and `3` for triple touch. This applies to custom UI elements, not arbitrary 3D world objects. `Player.getPointerPosition()` and `getHoverObject()` expose pointer state, while `onObjectPickUp`/`onObjectDrop` are notifications of native interactions rather than APIs to initiate them.
+- Current official v14.2 patch notes (October 2, 2026) document the Unity 6.3 engine update and hotseat overhaul, but do not describe a general multi-contact world-input API. The scripting API exposes pointer queries, custom-UI touch events, object lifecycle/input callbacks, and transforms; it does not document a way for an external browser to synthesize a native world-object pickup or create multiple independent pointers. This is an API-surface finding, not proof that every device's OS-level touch emulation fails.
 
 ## What does not require a TTS engine modification
 
-- Companion web UI, LAN communication, camera presets, object snapshots, filtering private hand objects, and selected-object commands that call supported Lua transforms.
-- A simple tap-to-select interface can be built from the map without touching TTS input.
+- Companion web UI, LAN communication, camera presets, object snapshots, filtering private hand objects, tap-to-select, and selected-object commands that call supported Lua transforms.
+- TTS custom UI elements can receive single-touch clicks and drag callbacks without changing the engine, if a game UI surface is appropriate. The separate browser UI remains the better shared-screen surface for this prototype.
 
 ## What likely requires engine-level input support (or a separate input bridge)
 
-- Reliable multi-contact tracking inside the native TTS viewport.
-- Two-finger gestures that control the native camera while another finger manipulates an object.
-- Native physics grabbing, hover, context menus, and drag/drop from the browser's touch surface without translating into fragile mouse emulation.
-- Per-player simultaneous native object grabs with correct ownership and collision behavior.
+- Reliable multi-contact tracking inside the native TTS 3D viewport.
+- Two-finger gestures that control the native camera while another finger manipulates a world object.
+- Native physics grabbing, hover, context menus, and drag/drop from the browser's touch surface. Lua can call transform methods and observe native pickup/drop events, but the reviewed API has no documented call that starts a native player grab.
+- Per-player simultaneous native object grabs with correct ownership and collision behavior. A single-pointer OS input bridge may be worth testing separately, but it would not establish true multi-touch.
 
 Public TTS feedback includes a touchscreen feature request for pinch zoom, two-finger rotation, tap context menus, and long-press dragging, plus a separate archived report of single-touch/offset problems. These reports are evidence of longstanding friction, not a definitive statement about every current device or build.
 
@@ -101,6 +103,7 @@ This is a lightweight shared-secret gate for a trusted LAN, not full user authen
 - [TTS Base API](https://api.tabletopsimulator.com/base/) — `getAllObjects()`, `getObjects()`, and `getObjectFromGUID()`.
 - [TTS Object API](https://api.tabletopsimulator.com/object/) — object transforms, bounds, lock state, zones, and object hiding methods.
 - [TTS Player Instance API](https://api.tabletopsimulator.com/player/instance/) — hand objects, held objects, pointer state, `setCameraMode()`, and `lookAt()`.
+- [TTS UI Attributes API](https://api.tabletopsimulator.com/ui/attributes/) — single/double/triple touch button values and drag callbacks on custom UI elements.
 - [TTS v14.2 patch notes](https://tabletopsimulator.com/news/patch-notes) — October 2, 2026 engine and hotseat update.
 - [Touchscreen interface request #2172](https://tabletopsimulator.nolt.io/2172) — requested pinch zoom, two-finger rotation, tap context menus, and long-press dragging.
 - [Archived single-touch/offset report #2784](https://tabletopsimulator.nolt.io/2784) — user-reported single-touch limitation and pointer offset; not a definitive test of current builds.
