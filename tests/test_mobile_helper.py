@@ -166,6 +166,129 @@ class MobileHelperTest(unittest.TestCase):
         self.assertFalse(self.events(client, "table_map_visibility_result")[-1]["ok"])
         self.assertEqual(self.sent, [])
 
+    def table_object(self, **overrides):
+        value = {
+            "guid": "abcdef",
+            "label": "Wooden token",
+            "kind": "Custom_Token",
+            "x": 2.5,
+            "z": -4.0,
+            "yaw": 90.0,
+            "width": 1.0,
+            "depth": 1.0,
+            "locked": False,
+            "moving": False,
+        }
+        value.update(overrides)
+        return value
+
+    def enable_table_map(self, admin):
+        admin.emit("table_map_visibility", {"enabled": True})
+        results = self.events(admin, "table_map_visibility_result")
+        self.assertTrue(results[-1]["ok"], results[-1])
+        # Enabling the map also arms the Lua-side interaction gate.
+        self.assertEqual(self.sent[-1]["action"], "table_interaction_gate")
+        self.assertTrue(self.sent[-1]["enabled"])
+        self.sent.clear()
+
+    def test_table_transform_dispatches_discrete_move_and_accepts_lua_ack(self):
+        self.handshake()
+        self.assertEqual(self.snapshot().status_code, 200)
+        admin = self.table_admin()
+        self.assertEqual(self.post("/table_objects", sequence=1, objects=[self.table_object()]).status_code, 200)
+        self.enable_table_map(admin)
+
+        admin.emit("table_transform", {
+            "guid": "abcdef",
+            "direction": "right",
+            "expected": {"x": 2.5, "z": -4.0, "yaw": 90.0},
+        })
+        self.assertEqual(len(self.sent), 1)
+        command = self.sent[0]
+        self.assertEqual(command["action"], "table_transform")
+        self.assertEqual(command["guid"], "abcdef")
+        self.assertEqual(command["direction"], "right")
+        self.assertEqual(command["expected"], {"x": 2.5, "z": -4.0, "yaw": 90.0})
+        self.assertEqual(len(command["action_id"]), 32)
+
+        response = self.http.post("/table_transform_result", json={
+            "helper": self.helper,
+            "run": self.run,
+            "action_id": command["action_id"],
+            "guid": "abcdef",
+            "result": "ok",
+            "message": "TTS accepted the one-step transform.",
+        })
+        self.assertEqual(response.status_code, 200, response.json)
+        results = self.events(admin, "table_transform_result")
+        self.assertTrue(results[-1]["ok"])
+        self.assertIn("accepted", results[-1]["message"])
+
+    def test_table_transform_rejects_unauthorized_disabled_stale_locked_and_unsupported(self):
+        self.handshake()
+        self.assertEqual(self.snapshot().status_code, 200)
+        admin = self.table_admin()
+        objects = [
+            self.table_object(),
+            self.table_object(guid="abcdee", locked=True),
+            self.table_object(guid="abcded", kind="Deck"),
+        ]
+        self.assertEqual(self.post("/table_objects", sequence=1, objects=objects).status_code, 200)
+
+        admin.emit("table_transform", {
+            "guid": "abcdef", "direction": "right",
+            "expected": {"x": 2.5, "z": -4.0, "yaw": 90.0},
+        })
+        self.assertFalse(self.events(admin, "table_transform_result")[-1]["ok"])
+        self.assertEqual(self.sent, [])
+
+        player = self.phone("Red", "private-player")
+        player.emit("table_transform", {
+            "guid": "abcdef", "direction": "right",
+            "expected": {"x": 2.5, "z": -4.0, "yaw": 90.0},
+        })
+        self.assertFalse(self.events(player, "table_transform_result")[-1]["ok"])
+
+        self.enable_table_map(admin)
+        cases = [
+            ("abcdee", "right", {"x": 2.5, "z": -4.0, "yaw": 90.0}),  # locked
+            ("abcded", "right", {"x": 2.5, "z": -4.0, "yaw": 90.0}),  # deck
+            ("abcdef", "right", {"x": 20.0, "z": -4.0, "yaw": 90.0}),  # stale
+            ("abcdef", "run arbitrary lua", {"x": 2.5, "z": -4.0, "yaw": 90.0}),
+        ]
+        for guid, direction, expected in cases:
+            admin.emit("table_transform", {"guid": guid, "direction": direction, "expected": expected})
+            self.assertFalse(self.events(admin, "table_transform_result")[-1]["ok"])
+        self.assertEqual(self.sent, [])
+
+    def test_table_transform_rejects_duplicate_pending_and_wrong_lua_ack(self):
+        self.handshake()
+        self.assertEqual(self.snapshot().status_code, 200)
+        admin = self.table_admin()
+        self.assertEqual(self.post("/table_objects", sequence=1, objects=[self.table_object()]).status_code, 200)
+        self.enable_table_map(admin)
+        payload = {
+            "guid": "abcdef",
+            "direction": "left",
+            "expected": {"x": 2.5, "z": -4.0, "yaw": 90.0},
+        }
+        admin.emit("table_transform", payload)
+        first = self.sent[-1]
+        admin.emit("table_transform", payload)
+        self.assertFalse(self.events(admin, "table_transform_result")[-1]["ok"])
+        self.assertEqual(len(self.sent), 1)
+
+        wrong = self.http.post("/table_transform_result", json={
+            "helper": self.helper,
+            "run": self.run,
+            "action_id": first["action_id"],
+            "guid": "abcdee",
+            "result": "ok",
+            "message": "wrong guid",
+        })
+        self.assertEqual(wrong.status_code, 409)
+        self.assertIn(first["action_id"], self.server.table_pending_actions)
+
     def test_table_objects_are_validated_and_sent_only_to_admin_sessions(self):
         self.handshake()
         self.assertEqual(self.snapshot().status_code, 200)
@@ -248,6 +371,12 @@ class MobileHelperTest(unittest.TestCase):
             "helper": self.helper,
             "run": self.run,
         })
+
+    def test_table_object_moving_state_is_validated(self):
+        valid = self.server.read_table_objects([self.table_object(moving=True)])
+        self.assertTrue(valid[0]["moving"])
+        with self.assertRaises(ValueError):
+            self.server.read_table_objects([self.table_object(moving="yes")])
 
     def test_health_readiness_expiry_and_new_run(self):
         phone = self.phone("Red")
