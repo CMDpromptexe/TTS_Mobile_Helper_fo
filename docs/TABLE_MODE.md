@@ -16,7 +16,7 @@ Table Mode is an experimental touchscreen-first control surface served by the ex
 ## Run
 
 1. Use the matching Python companion server and `helper_object_mobile_actions.lua` from this branch. The helper protocol is version 3; older helper builds are rejected with a version mismatch rather than silently ignoring transform commands.
-2. Start TTS and additively load the Mobile Helper Lua object, or paste the matching script into a scripted helper object.
+2. Start TTS and additively load a helper object containing the matching protocol-v3 script from this branch. The existing Workshop item may be older; replace its helper script or paste this checkout's script into a scripted helper object.
 3. Start the Python companion server on the TTS PC.
 4. Scan the **Table Mode (Host Surface)** QR code printed in the companion console. The token is generated for that server process, exchanged for an HttpOnly cookie, and changes on restart. Do not distribute it outside the trusted play group.
 5. Choose a player camera. The scene map and transform controls remain disabled until the host explicitly enables the map; use Refresh map only after enabling it.
