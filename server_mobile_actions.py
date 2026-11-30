@@ -312,8 +312,9 @@ hand_zone_colors = []
 seated_colors = []
 table_objects = []
 table_map_enabled = False
+table_pending_actions = {}
 STATE_LOCK = threading.RLock()
-LUA_PROTOCOL = 2
+LUA_PROTOCOL = 3
 LUA_TIMEOUT_SECONDS = 10
 ACTION_TIMEOUT_SECONDS = 10
 last_lua_contact_at = None
@@ -332,6 +333,21 @@ color_owners = {}
 
 INTERACTION_TTL_SECONDS = 90
 INTERACTION_MAX_CARD_COUNT = 10
+
+# The first transform proof of concept deliberately supports only simple,
+# non-container pieces. Cards, decks, bags, boards, and scripted zones stay out.
+TABLE_MOVABLE_KINDS = {"Block", "Custom_Token", "Custom_Tile"}
+TABLE_TRANSFORM_ACTIONS = {
+    "left": (-1.0, 0.0, 0.0),
+    "right": (1.0, 0.0, 0.0),
+    "up": (0.0, -1.0, 0.0),
+    "down": (0.0, 1.0, 0.0),
+    "rotate_left": (0.0, 0.0, -90.0),
+    "rotate_right": (0.0, 0.0, 90.0),
+}
+TABLE_TRANSFORM_TIMEOUT_SECONDS = 10
+TABLE_TRANSFORM_POSITION_TOLERANCE = 0.25
+TABLE_TRANSFORM_ANGLE_TOLERANCE = 2.0
 
 def drop_zone_visible_for_color(zone, color):
     allowed_colors = zone.get("allowed_colors")
@@ -385,6 +401,7 @@ def begin_sync():
         finish_action(action_id, "uncertain")
     interaction_requests.clear()
     pending_refresh.clear()
+    table_pending_actions.clear()
 
 
 def expire_lua_contact(now):
@@ -442,6 +459,9 @@ def read_table_objects(value):
             raise ValueError("invalid table object bounds")
         if type(item.get("locked")) is not bool:
             raise ValueError("invalid table object lock state")
+        moving = item.get("moving", False)
+        if type(moving) is not bool:
+            raise ValueError("invalid table object movement state")
         result.append({
             "guid": guid,
             "label": label,
@@ -452,6 +472,7 @@ def read_table_objects(value):
             "width": float(item["width"]),
             "depth": float(item["depth"]),
             "locked": item["locked"],
+            "moving": moving,
         })
     return result
 
@@ -1159,16 +1180,221 @@ def on_table_map_visibility(data):
                 "message": "Waiting for the TTS helper to finish syncing.",
             })
             return
-        table_map_enabled = enabled
-        emit_table_objects_to_admins()
+        helper, run = helper_instance, sync_run
+
+    # Lua keeps a second gate so an already-authorized browser cannot move
+    # objects after the host disables the scene map.
+    if enabled:
+        try:
+            get_tts_api_chatgpt().custom_message({
+                "action": "table_interaction_gate",
+                "helper": helper,
+                "run": run,
+                "enabled": True,
+            })
+        except Exception as exc:
+            print(f"[TTS] Could not enable Table Mode interaction gate: {exc}")
+            emit("table_map_visibility_result", {
+                "ok": False,
+                "enabled": False,
+                "message": "TTS did not accept the interaction-enable command.",
+            })
+            return
+
+        with STATE_LOCK:
+            session = client_sessions.get(sid)
+            if (
+                not session or not session.get("is_table_admin")
+                or helper_instance != helper or sync_run != run or not table_ready
+            ):
+                emit("table_map_visibility_result", {
+                    "ok": False,
+                    "enabled": False,
+                    "message": "The TTS session changed while enabling Table Mode.",
+                })
+                return
+            table_map_enabled = True
+            emit_table_objects_to_admins()
+    else:
+        with STATE_LOCK:
+            table_map_enabled = False
+            table_pending_actions.clear()
+            emit_table_objects_to_admins()
+        try:
+            get_tts_api_chatgpt().custom_message({
+                "action": "table_interaction_gate",
+                "helper": helper,
+                "run": run,
+                "enabled": False,
+            })
+        except Exception as exc:
+            # The server-side gate is already closed; Lua's gate is best-effort.
+            print(f"[TTS] Could not disable Table Mode Lua gate: {exc}")
+
     emit("table_map_visibility_result", {
         "ok": True,
         "enabled": enabled,
         "message": (
-            "Scene map enabled for this session. It is still a host-level view."
-            if enabled else "Scene map disabled; no object inventory is sent to Table Mode clients."
+            "Scene map and guarded piece transforms enabled for this session. This remains a host-level view."
+            if enabled else "Scene map and transform controls disabled."
         ),
     })
+
+
+@socketio.on("table_transform")
+def on_table_transform(data):
+    data = data if isinstance(data, dict) else {}
+    sid = request.sid
+    guid = data.get("guid")
+    direction = data.get("direction")
+    expected = data.get("expected")
+    if not is_valid_tts_guid(guid) or direction not in TABLE_TRANSFORM_ACTIONS:
+        emit("table_transform_result", {
+            "ok": False,
+            "message": "Invalid object or transform direction.",
+        })
+        return
+    if not isinstance(expected, dict):
+        emit("table_transform_result", {
+            "ok": False,
+            "message": "The selected object snapshot is missing.",
+        })
+        return
+    for field in ("x", "z", "yaw"):
+        value = expected.get(field)
+        if type(value) not in (int, float) or not math.isfinite(value) or abs(value) > 100000:
+            emit("table_transform_result", {
+                "ok": False,
+                "message": "The selected object snapshot is invalid.",
+            })
+            return
+
+    with STATE_LOCK:
+        session = client_sessions.get(sid)
+        if not session or not session.get("is_table_admin"):
+            emit("table_transform_result", {
+                "ok": False,
+                "message": "Only the authorized Table Mode host can move objects.",
+            })
+            return
+        if not table_map_enabled or not table_ready:
+            emit("table_transform_result", {
+                "ok": False,
+                "message": "Enable the scene map and wait for TTS synchronization first.",
+            })
+            return
+        obj = next((item for item in table_objects if item["guid"] == guid), None)
+        if not obj:
+            emit("table_transform_result", {
+                "ok": False,
+                "message": "That object is no longer in the current scene snapshot. Refresh the map.",
+            })
+            return
+        if obj["kind"] not in TABLE_MOVABLE_KINDS:
+            emit("table_transform_result", {
+                "ok": False,
+                "message": "This first prototype only moves simple blocks, custom tokens, and custom tiles.",
+            })
+            return
+        if obj["locked"] or obj.get("moving", False):
+            emit("table_transform_result", {
+                "ok": False,
+                "message": "Locked or currently moving objects cannot be transformed.",
+            })
+            return
+        angle_delta = abs((float(expected["yaw"]) - obj["yaw"] + 180.0) % 360.0 - 180.0)
+        if (
+            abs(float(expected["x"]) - obj["x"]) > TABLE_TRANSFORM_POSITION_TOLERANCE
+            or abs(float(expected["z"]) - obj["z"]) > TABLE_TRANSFORM_POSITION_TOLERANCE
+            or angle_delta > TABLE_TRANSFORM_ANGLE_TOLERANCE
+        ):
+            emit("table_transform_result", {
+                "ok": False,
+                "message": "The scene changed since this object was selected. Refresh and try again.",
+            })
+            return
+        now = time.monotonic()
+        for action_id, pending in list(table_pending_actions.items()):
+            if now >= pending["deadline"]:
+                table_pending_actions.pop(action_id, None)
+                socketio.emit("table_transform_result", {
+                    "ok": False,
+                    "message": "The previous TTS transform did not acknowledge in time.",
+                }, to=pending["sid"])
+        if any(item["guid"] == guid for item in table_pending_actions.values()):
+            emit("table_transform_result", {
+                "ok": False,
+                "message": "A transform for this object is already pending.",
+            })
+            return
+
+        action_id = uuid.uuid4().hex
+        table_pending_actions[action_id] = {
+            "sid": sid,
+            "guid": guid,
+            "deadline": now + TABLE_TRANSFORM_TIMEOUT_SECONDS,
+        }
+        message = {
+            "action": "table_transform",
+            "helper": helper_instance,
+            "run": sync_run,
+            "action_id": action_id,
+            "guid": guid,
+            "direction": direction,
+            "expected": {
+                "x": float(expected["x"]),
+                "z": float(expected["z"]),
+                "yaw": float(expected["yaw"]),
+            },
+        }
+
+    try:
+        get_tts_api_chatgpt().custom_message(message)
+    except Exception as exc:
+        with STATE_LOCK:
+            table_pending_actions.pop(action_id, None)
+        print(f"[TTS] Table Mode transform dispatch failed: {exc}")
+        emit("table_transform_result", {
+            "ok": False,
+            "message": "Could not send the transform command to TTS.",
+        })
+
+
+@app.post("/table_transform_result")
+def table_transform_result():
+    data, error = lua_input()
+    if error:
+        return error
+    action_id = data.get("action_id")
+    guid = data.get("guid")
+    result = data.get("result")
+    message = data.get("message", "")
+    if (
+        not isinstance(action_id, str) or not re.fullmatch(r"[0-9a-f]{32}", action_id)
+        or not is_valid_tts_guid(guid) or result not in ("ok", "rejected")
+        or not isinstance(message, str) or len(message) > 180
+    ):
+        return {"status": "error", "message": "invalid Table Mode transform result"}, 400
+
+    with STATE_LOCK:
+        if data.get("run") != sync_run or data.get("helper") != helper_instance:
+            return {"status": "error", "message": "resync required"}, 409
+        pending = table_pending_actions.pop(action_id, None)
+        if not pending or pending["guid"] != guid:
+            return {"status": "error", "message": "unknown or stale transform action"}, 409
+        if time.monotonic() >= pending["deadline"]:
+            result = "rejected"
+            message = "TTS transform acknowledgement arrived too late."
+        last_lua_contact_at = time.monotonic()
+        socketio.emit("table_transform_result", {
+            "ok": result == "ok",
+            "guid": guid,
+            "message": message or (
+                "TTS accepted the transform command; waiting for the scene map to refresh."
+                if result == "ok" else "TTS rejected the transform command."
+            ),
+        }, to=pending["sid"])
+    return {"status": "ok"}
 
 
 @socketio.on("table_request_objects")
@@ -1227,6 +1453,7 @@ def release_color(session):
 @socketio.on("disconnect")
 def on_disconnect():
     global table_map_enabled
+    disable_lua_gate = False
     with STATE_LOCK:
         session = client_sessions.pop(request.sid, None)
         if session:
@@ -1235,8 +1462,20 @@ def on_disconnect():
                 item.get("is_table_admin") for item in client_sessions.values()
             ):
                 table_map_enabled = False
+                table_pending_actions.clear()
                 emit_table_objects_to_admins()
+                disable_lua_gate = True
             emit_occupancy_to_all_clients()
+    if disable_lua_gate and helper_instance and sync_run:
+        try:
+            get_tts_api_chatgpt().custom_message({
+                "action": "table_interaction_gate",
+                "helper": helper_instance,
+                "run": sync_run,
+                "enabled": False,
+            })
+        except Exception as exc:
+            print(f"[TTS] Could not close Table Mode Lua gate after host disconnect: {exc}")
 
 
 def known_player_colors():
