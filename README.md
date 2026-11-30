@@ -12,7 +12,7 @@ Play Tabletop Simulator in local Hotseat mode on a shared screen. Keep the table
 
 ## Quick start
 
-1. Load your game in Tabletop Simulator. Add the [Workshop helper](https://steamcommunity.com/sharedfiles/filedetails/?id=3739147243) to the existing table using **Additive Load**, or copy [the Lua script](helper_object_mobile_actions.lua) into a TTS object's script and use **Save & Play**.
+1. Load your game in Tabletop Simulator. Add a helper object using **Additive Load**. For this Table Mode branch, the helper must contain the protocol-v3 [Lua script](helper_object_mobile_actions.lua) from this checkout; the linked [Workshop helper](https://steamcommunity.com/sharedfiles/filedetails/?id=3739147243) may contain an older script, so replace its script or paste the current script into a scripted helper object and use **Save & Play**. This adds a helper object without editing the existing Workshop objects or scripts.
 2. Download and extract the [Windows release](https://github.com/Serpens66/TTS_Mobile_Helper/releases). Run `TTSMobileHelper.exe` from the extracted folder on the PC running TTS. Keep the accompanying files in that folder.
 3. Connect the phones and touchscreen to the same local network as the PC. A local Wi-Fi hotspot also works. Scan the **Player** QR code on each player's phone and the **Admin** QR code on the host's phone. The player link assigns an available color. For the shared touchscreen, use the separate **Table Mode (Host Surface)** QR code printed at startup.
 
