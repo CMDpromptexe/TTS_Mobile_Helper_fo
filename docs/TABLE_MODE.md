@@ -108,3 +108,8 @@ This is a lightweight shared-secret gate for a trusted LAN, not full user authen
 - [Touchscreen interface request #2172](https://tabletopsimulator.nolt.io/2172) — requested pinch zoom, two-finger rotation, tap context menus, and long-press dragging.
 - [Archived single-touch/offset report #2784](https://tabletopsimulator.nolt.io/2784) — user-reported single-touch limitation and pointer offset; not a definitive test of current builds.
 - [TouchOSC camera-controller experiment](https://www.reddit.com/r/tabletopsimulator/comments/h80jwb/) — external touch controls mapped through TouchOSC Bridge and OSCulator to TTS camera keybinds.
+
+
+### Lua callback binding note
+
+The transform handler is forward-declared before the external-message dispatcher and assigned afterward. This ordering is intentional: Lua lexical locals are only visible to function bodies compiled after their declaration. A syntax-only Lua check would not detect an accidental global lookup here, so the Python test suite includes a source-order regression check.
