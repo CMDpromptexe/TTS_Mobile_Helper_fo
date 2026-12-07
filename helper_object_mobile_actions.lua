@@ -371,6 +371,8 @@ function onObjectLeaveZone(zone, object)
 end
 
 
+local handleTableTransform_TTSmobile
+
 function onExternalMessage(data)
     local ok, err = pcall(function()
         handleExternalMessage_TTSmobile(data)
@@ -442,7 +444,7 @@ local function reportTableTransform_TTSmobile(data, result, message)
     end)
 end
 
-local function handleTableTransform_TTSmobile(data)
+handleTableTransform_TTSmobile = function(data)
     if not table_interaction_enabled then
         reportTableTransform_TTSmobile(data, "rejected", "The host has disabled Table Mode transforms.")
         return
