@@ -191,6 +191,17 @@ class MobileHelperTest(unittest.TestCase):
         self.assertTrue(self.sent[-1]["enabled"])
         self.sent.clear()
 
+    def test_lua_transform_handler_is_forward_declared_before_dispatcher(self):
+        with open("helper_object_mobile_actions.lua", encoding="utf-8") as source_file:
+            lua_source = source_file.read()
+        declaration = lua_source.index("local handleTableTransform_TTSmobile")
+        dispatcher = lua_source.index("function handleExternalMessage_TTSmobile(data)")
+        assignment = lua_source.index("handleTableTransform_TTSmobile = function(data)")
+        dispatch_call = lua_source.index("handleTableTransform_TTSmobile(data)", dispatcher)
+        self.assertLess(declaration, dispatcher)
+        self.assertLess(dispatcher, assignment)
+        self.assertLess(assignment, dispatch_call)
+
     def test_table_transform_dispatches_discrete_move_and_accepts_lua_ack(self):
         self.handshake()
         self.assertEqual(self.snapshot().status_code, 200)
