@@ -199,8 +199,8 @@ class MobileHelperTest(unittest.TestCase):
         assignment = lua_source.index("handleTableTransform_TTSmobile = function(data)")
         dispatch_call = lua_source.index("handleTableTransform_TTSmobile(data)", dispatcher)
         self.assertLess(declaration, dispatcher)
-        self.assertLess(dispatcher, assignment)
-        self.assertLess(assignment, dispatch_call)
+        self.assertLess(assignment, dispatcher)
+        self.assertLess(dispatcher, dispatch_call)
 
     def test_table_transform_dispatches_discrete_move_and_accepts_lua_ack(self):
         self.handshake()
