@@ -41,6 +41,10 @@ The map is read-only. It does not yet move objects or provide native multitouch 
 
 The companion's browser/LAN connection only serves phones and the touchscreen from the host PC; it does not add LAN multiplayer to TTS itself. The game remains one local hot-seat TTS instance (or uses TTS's normal Steam multiplayer).
 
+## Table Mode validation
+
+The current experimental touchscreen prototype and its live compatibility checklist are documented in [docs/TABLE_MODE.md](docs/TABLE_MODE.md) and [docs/TABLE_MODE_TEST_PLAN.md](docs/TABLE_MODE_TEST_PLAN.md). The checklist is not a claim that live TTS testing has passed.
+
 ## Troubleshooting
 
 | If you see | Try |
