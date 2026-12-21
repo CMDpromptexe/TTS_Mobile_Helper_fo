@@ -38,6 +38,7 @@
   let currentObjects = [];
   let selectedGuid = null;
   let transformPending = false;
+  let pendingTransformActionId = null;
   const movableKinds = new Set(['Block', 'Custom_Token', 'Custom_Tile']);
 
   function updateTransformControls(object = currentObjects.find(item => item.guid === selectedGuid)) {
@@ -177,7 +178,14 @@
     renderObjects(data?.objects, data?.enabled === true);
   });
 
+  socket.on('table_transform_pending', pending => {
+    if (!pending?.action_id || !/^[0-9a-f]{32}$/.test(pending.action_id)) return;
+    pendingTransformActionId = pending.action_id;
+  });
+
   socket.on('table_transform_result', result => {
+    if (result?.action_id && pendingTransformActionId && result.action_id !== pendingTransformActionId) return;
+    pendingTransformActionId = null;
     if (!result?.ok) {
       transformPending = false;
       updateTransformControls();
@@ -250,6 +258,7 @@
         return;
       }
       transformPending = true;
+      pendingTransformActionId = null;
       updateTransformControls(object);
       setFeedback('Checking the current TTS object state and applying one transform step…');
       socket.emit('table_transform', {
@@ -271,6 +280,7 @@
     joined = false;
     mapEnabled = false;
     transformPending = false;
+    pendingTransformActionId = null;
     mapVisibilityConfirm.checked = false;
     mapVisibilityConfirm.disabled = true;
     renderObjects([], false);
