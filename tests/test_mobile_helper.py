@@ -221,6 +221,9 @@ class MobileHelperTest(unittest.TestCase):
         self.assertEqual(command["direction"], "right")
         self.assertEqual(command["expected"], {"x": 2.5, "z": -4.0, "yaw": 90.0})
         self.assertEqual(len(command["action_id"]), 32)
+        pending_events = self.events(admin, "table_transform_pending")
+        self.assertEqual(pending_events[-1]["action_id"], command["action_id"])
+        self.assertEqual(pending_events[-1]["guid"], "abcdef")
 
         response = self.http.post("/table_transform_result", json={
             "helper": self.helper,
@@ -233,6 +236,7 @@ class MobileHelperTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.json)
         results = self.events(admin, "table_transform_result")
         self.assertTrue(results[-1]["ok"])
+        self.assertEqual(results[-1]["action_id"], command["action_id"])
         self.assertIn("accepted", results[-1]["message"])
 
     def test_table_transform_rejects_unauthorized_disabled_stale_locked_and_unsupported(self):
