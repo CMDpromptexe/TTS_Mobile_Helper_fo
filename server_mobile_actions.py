@@ -1348,6 +1348,7 @@ def on_table_transform(data):
             },
         }
 
+    socketio.emit("table_transform_pending", {"action_id": action_id, "guid": guid}, to=sid)
     try:
         get_tts_api_chatgpt().custom_message(message)
     except Exception as exc:
@@ -1356,6 +1357,8 @@ def on_table_transform(data):
         print(f"[TTS] Table Mode transform dispatch failed: {exc}")
         emit("table_transform_result", {
             "ok": False,
+            "action_id": action_id,
+            "guid": guid,
             "message": "Could not send the transform command to TTS.",
         })
 
@@ -1390,6 +1393,7 @@ def table_transform_result():
         last_lua_contact_at = time.monotonic()
         socketio.emit("table_transform_result", {
             "ok": result == "ok",
+            "action_id": action_id,
             "guid": guid,
             "message": message or (
                 "TTS accepted the transform command; waiting for the scene map to refresh."
