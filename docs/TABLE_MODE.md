@@ -35,7 +35,7 @@ The four angled camera presets currently center on world origin. The TopDown pre
 
 ## Verified API facts
 
-- The External Editor API accepts a custom table message and forwards it to the loaded game's `onExternalMessage(data)` handler.
+- The External Editor API is a localhost TCP protocol. TTS listens on port 39999; an editor sends a JSON message with `messageID: 2` and a table-valued `customMessage`, which TTS forwards to the loaded game's `onExternalMessage(data)` handler. This direction is distinct from Lua's `sendExternalMessage()`, which sends a custom message from TTS back to the attached editor on message ID 4.
 - `Player.setCameraMode("TopDown")` selects TTS's native TopDown camera mode. `Player.lookAt(parameters)` accepts a center position, pitch, yaw, and distance, and forces third-person camera mode.
 - TTS's Lua implementation is based on Lua 5.2. CI runs `luac5.2 -p` against the helper for syntax validation; this does not execute TTS API calls or prove runtime compatibility.
 - `getAllObjects()` returns the game's objects except hand zones; `getObjects()` includes hand zones.
@@ -83,8 +83,9 @@ This is still **programmatic transform control**, not native pickup/drag. TTS do
 2. **Next:** live-test the guarded transforms in TTS, including collision behavior, moving-object rejection, and a scripted Workshop save with no helper modifications.
 3. Add table bounds and center detection to make camera framing adapt to different Workshop tables.
 4. Design a per-player visibility strategy before ever treating the map as safe for hidden-information games; the current host acknowledgement is not a visibility filter.
-5. Evaluate native multitouch and physics dragging separately; Lua transforms are not equivalent to native TTS grabbing.
-6. Test compatibility against a representative set of unmodified Workshop games before adding more controls.
+5. **Next code increment:** correlate browser pending state with the companion's one-use action ID so late acknowledgements cannot be mistaken for a newer transform. Then add a completion phase that verifies the final transform after `isSmoothMoving()` becomes false.
+6. Evaluate native multitouch and physics dragging separately; Lua transforms are not equivalent to native TTS grabbing.
+7. Test compatibility against a representative set of unmodified Workshop games before adding more controls.
 
 ## Visibility limitation
 
@@ -98,7 +99,7 @@ This is a lightweight shared-secret gate for a trusted LAN, not full user authen
 
 ## References
 
-- [TTS External Editor API](https://api.tabletopsimulator.com/externaleditorapi/) — localhost TCP messaging and custom messages forwarded to `onExternalMessage(data)`.
+- [TTS External Editor API](https://api.tabletopsimulator.com/externaleditorapi/) — localhost TCP messaging; editor-to-TTS custom messages use message ID 2, while Lua `sendExternalMessage()` sends TTS-to-editor messages using message ID 4.
 - [TTS Events API](https://api.tabletopsimulator.com/events/) — `onExternalMessage` and object lifecycle events.
 - [TTS Base API](https://api.tabletopsimulator.com/base/) — `getAllObjects()`, `getObjects()`, and `getObjectFromGUID()`.
 - [TTS Object API](https://api.tabletopsimulator.com/object/) — object transforms, bounds, lock state, zones, and object hiding methods.
